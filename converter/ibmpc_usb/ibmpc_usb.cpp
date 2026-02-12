@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <stdint.h>
 #include <stdbool.h>
 #include <avr/pgmspace.h>
+#include <avr/eeprom.h>
 #include "print.h"
 #include "util.h"
 #include "debug.h"
@@ -31,6 +32,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "ibmpc_usb.hpp"
 #include "mouse.h"
 
+#define L_PC       0
+#define L_MAC      1
+#define L_PC_FN    2
+#define L_MAC_FN   3
+#define L_MAC_NUM  4
+
+uint8_t EEMEM eeprom_default_layer;
+uint8_t prev_default_layer = 0;
 
 // Converter
 IBMPCConverter converter0 = IBMPCConverter(IBMPC::interface0);
@@ -50,6 +59,14 @@ void hook_early_init(void)
 void matrix_init(void)
 {
     debug_enable = true;
+
+    uint8_t saved = eeprom_read_byte(&eeprom_default_layer);
+    prev_default_layer = saved;
+    if (saved) {
+        layer_state |= (1 << L_MAC); // set mac layer
+    } else {
+        layer_state &= ~(1 << L_MAC); // reset mac layer
+    }
 
     matrix_clear();
 }
@@ -500,6 +517,35 @@ MOUSE_DONE:
             xprintf("L%u ", timer_read());
         case LOOP:
             {
+                // Use SCROLL LOCK to indicate if mac layer is active.
+                uint8_t ibmpc_led = 0;
+                uint8_t is_mac = layer_state & (1 << L_MAC) ? 1 : 0;
+                if (!is_mac) {
+                    // ibmpc_led |= (1<<IBMPC_LED_CAPS_LOCK);
+                } else {
+                    ibmpc_led |= (1<<IBMPC_LED_SCROLL_LOCK);
+                }
+                uint8_t is_mac_num = layer_state & (1 << L_MAC_NUM) ? 1 : 0;
+                if (is_mac && !is_mac_num) { // numlock layer is inverted
+                    ibmpc_led |= (1<<IBMPC_LED_NUM_LOCK);
+                }
+                static uint8_t prev_led = 0xFF;
+                if (ibmpc_led != prev_led) {
+                    ibmpc.host_set_led(ibmpc_led);
+                    prev_led = ibmpc_led;
+                }
+
+                if (prev_default_layer != is_mac) {
+                    // we changed, update eeprom
+                    eeprom_update_byte(&eeprom_default_layer, is_mac);
+                    prev_default_layer = is_mac;
+                    // also if we changed make sure to enable or disable
+                    // the mac numpad layer
+                    if(!is_mac) {
+                        layer_state &= ~(1 << L_MAC_NUM); // reset mac numpad layer
+                    }
+                }
+
                 uint16_t code = ibmpc.host_recv();
                 if (code == -1) {
                     // no code
